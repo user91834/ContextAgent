@@ -1,0 +1,1744 @@
+package com.example.contextagent
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.delay
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+data class ChatMessage(
+    val role: String,
+    val text: String,
+    val tsMs: Long,
+    val audioUrl: String?,
+    val modality: String
+)
+
+class MainActivity : ComponentActivity() {
+
+    private val baseUrl = "https://evelyn-backend.onrender.com"
+    private val userId = "elieser"
+    private val client = OkHttpClient()
+    private val deviceId = UUID.randomUUID().toString()
+
+    private var recorder: MediaRecorder? = null
+    private var currentRecordingFile: File? = null
+    private var player: MediaPlayer? = null
+    private var currentlyPlayingUrl: String? = null
+
+    private val playbackHandler = Handler(Looper.getMainLooper())
+    private var playbackProgressRunnable: Runnable? = null
+
+    @Volatile
+    private var isAppInForeground: Boolean = false
+
+    override fun onResume() {
+        super.onResume()
+        isAppInForeground = true
+        postDeviceState()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        isAppInForeground = false
+        postDeviceState()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        recorder?.release()
+        recorder = null
+        stopAudioInternal()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        ensureNotificationPermission()
+        ensureAudioPermission()
+        createMessageChannel()
+
+        setContent {
+            var debugText by remember { mutableStateOf("Ready.") }
+            var messages by remember { mutableStateOf(listOf<ChatMessage>()) }
+            var inputText by remember { mutableStateOf(TextFieldValue("")) }
+            var contextText by remember { mutableStateOf(TextFieldValue("")) }
+            var unreadCount by remember { mutableIntStateOf(0) }
+            var relationshipStage by remember { mutableStateOf("curiosidade") }
+            var isSending by remember { mutableStateOf(false) }
+            var isRecording by remember { mutableStateOf(false) }
+            var pendingAssistant by remember { mutableStateOf(false) }
+            var assistantTyping by remember { mutableStateOf(false) }
+            var settingsOpen by remember { mutableStateOf(false) }
+
+            var playingUrl by remember { mutableStateOf<String?>(null) }
+            var playbackPositionMs by remember { mutableLongStateOf(0L) }
+            var playbackDurationMs by remember { mutableLongStateOf(0L) }
+
+            var currentActivity by remember { mutableStateOf("...") }
+            var dailyMood by remember { mutableStateOf("...") }
+            var dailyGoal by remember { mutableStateOf("...") }
+            var selfMode by remember { mutableStateOf("available") }
+
+            var preferredUserInput by remember { mutableStateOf("mixed") }
+            var preferredAssistantOutput by remember { mutableStateOf("mixed") }
+            var voiceAffinityScore by remember { mutableIntStateOf(0) }
+
+            var working by remember { mutableStateOf(false) }
+            var duty by remember { mutableStateOf(false) }
+            var activity by remember { mutableStateOf(false) }
+            var awayAnnounced by remember { mutableStateOf(false) }
+            var awayNote by remember { mutableStateOf(TextFieldValue("")) }
+
+            var interruptionsEnabled by remember { mutableStateOf(true) }
+            var scarcityLevel by remember { mutableFloatStateOf(40f) }
+            var inconvenienceLevel by remember { mutableFloatStateOf(35f) }
+
+            val listState = rememberLazyListState()
+
+            LaunchedEffect(messages.size, assistantTyping) {
+                if (messages.isNotEmpty()) {
+                    val extra = if (assistantTyping) 1 else 0
+                    listState.animateScrollToItem((messages.size - 1 + extra).coerceAtLeast(0))
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                    if (!task.isSuccessful) {
+                        debugText = "TOKEN ERROR: ${task.exception?.message}"
+                        return@addOnCompleteListener
+                    }
+
+                    registerToken(
+                        token = task.result,
+                        onDebug = { msg -> debugText = msg }
+                    )
+                }
+
+                loadChat(
+                    onResult = { loaded -> messages = loaded },
+                    onUnread = { unreadCount = it },
+                    onStage = { relationshipStage = it },
+                    onPending = { pendingAssistant = it },
+                    onTyping = { assistantTyping = it },
+                    onDebug = { msg -> debugText = msg }
+                )
+
+                loadAutonomy(
+                    onLoaded = { enabled, scarcity, inconvenience, prefUser, prefAssistant, voiceAffinity ->
+                        interruptionsEnabled = enabled
+                        scarcityLevel = scarcity.toFloat()
+                        inconvenienceLevel = inconvenience.toFloat()
+                        preferredUserInput = prefUser
+                        preferredAssistantOutput = prefAssistant
+                        voiceAffinityScore = voiceAffinity
+                    },
+                    onDebug = { msg -> debugText = msg }
+                )
+
+                loadRoutine(
+                    onLoaded = { activityText, mood, goal, mode, prefUser, prefAssistant, voiceAffinity ->
+                        currentActivity = activityText
+                        dailyMood = mood
+                        dailyGoal = goal
+                        selfMode = mode
+                        preferredUserInput = prefUser
+                        preferredAssistantOutput = prefAssistant
+                        voiceAffinityScore = voiceAffinity
+                    },
+                    onDebug = { msg -> debugText = msg }
+                )
+            }
+
+            LaunchedEffect(Unit) {
+                var lastUnread = 0
+                while (true) {
+                    postDeviceState()
+
+                    pollUnread(
+                        onUnread = { count, stage, preview, pending, typing ->
+                            val hasNewUnread = count > lastUnread && count > 0
+
+                            if (hasNewUnread && !isAppInForeground && preview.isNotBlank()) {
+                                showLocalNotification("Evelyn", preview)
+                            }
+
+                            if (hasNewUnread || pending || typing != assistantTyping) {
+                                loadChat(
+                                    onResult = { loaded -> messages = loaded },
+                                    onUnread = { unreadCount = it },
+                                    onStage = { relationshipStage = it },
+                                    onPending = { pendingAssistant = it },
+                                    onTyping = { assistantTyping = it },
+                                    onDebug = { msg -> debugText = msg }
+                                )
+                            }
+
+                            lastUnread = count
+                            unreadCount = count
+                            relationshipStage = stage
+                            pendingAssistant = pending
+                            assistantTyping = typing
+                        },
+                        onDebug = { msg -> debugText = msg }
+                    )
+
+                    loadRoutine(
+                        onLoaded = { activityText, mood, goal, mode, prefUser, prefAssistant, voiceAffinity ->
+                            currentActivity = activityText
+                            dailyMood = mood
+                            dailyGoal = goal
+                            selfMode = mode
+                            preferredUserInput = prefUser
+                            preferredAssistantOutput = prefAssistant
+                            voiceAffinityScore = voiceAffinity
+                        },
+                        onDebug = { msg -> debugText = msg }
+                    )
+
+                    delay(1800)
+                }
+            }
+
+            MaterialTheme {
+                Scaffold(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .navigationBarsPadding()
+                ) { innerPadding ->
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .background(Color(0xFFF7F5F2))
+                    ) {
+                        ChatTopBar(
+                            pendingAssistant = pendingAssistant,
+                            assistantTyping = assistantTyping,
+                            onOpenSettings = { settingsOpen = true }
+                        )
+
+                        if (settingsOpen) {
+                            SettingsPanel(
+                                relationshipStage = relationshipStage,
+                                currentActivity = currentActivity,
+                                dailyMood = dailyMood,
+                                dailyGoal = dailyGoal,
+                                selfMode = selfMode,
+                                preferredUserInput = preferredUserInput,
+                                preferredAssistantOutput = preferredAssistantOutput,
+                                voiceAffinityScore = voiceAffinityScore,
+                                working = working,
+                                duty = duty,
+                                activity = activity,
+                                awayAnnounced = awayAnnounced,
+                                awayNote = awayNote,
+                                interruptionsEnabled = interruptionsEnabled,
+                                scarcityLevel = scarcityLevel,
+                                inconvenienceLevel = inconvenienceLevel,
+                                contextText = contextText,
+                                debugText = debugText,
+                                onClose = { settingsOpen = false },
+                                onContextTextChange = { contextText = it },
+                                onWorkingChange = { working = it },
+                                onDutyChange = { duty = it },
+                                onActivityChange = { activity = it },
+                                onAwayAnnouncedChange = { awayAnnounced = it },
+                                onAwayNoteChange = { awayNote = it },
+                                onInterruptionsEnabledChange = { interruptionsEnabled = it },
+                                onScarcityChange = { scarcityLevel = it },
+                                onInconvenienceChange = { inconvenienceLevel = it },
+                                onSendContext = {
+                                    val text = contextText.text.trim()
+                                    if (text.isNotBlank()) {
+                                        sendContext(text) { debugText = it }
+                                        contextText = TextFieldValue("")
+                                    }
+                                },
+                                onSendStatus = {
+                                    postStatusEvent(
+                                        userId = userId,
+                                        deviceId = deviceId,
+                                        working = working,
+                                        duty = duty,
+                                        activity = activity,
+                                        awayAnnounced = awayAnnounced,
+                                        awayNote = awayNote.text.trim(),
+                                        onDebug = { debugText = it }
+                                    )
+                                },
+                                onSaveAutonomy = {
+                                    saveAutonomy(
+                                        interruptionsEnabled = interruptionsEnabled,
+                                        scarcityLevel = scarcityLevel.toInt(),
+                                        inconvenienceLevel = inconvenienceLevel.toInt(),
+                                        onDebug = { debugText = it }
+                                    )
+                                }
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(messages) { msg ->
+                                        ChatBubble(
+                                            msg = msg,
+                                            isPlaying = playingUrl == msg.audioUrl && !msg.audioUrl.isNullOrBlank(),
+                                            playbackPositionMs = if (playingUrl == msg.audioUrl) playbackPositionMs else 0L,
+                                            playbackDurationMs = if (playingUrl == msg.audioUrl) playbackDurationMs else 0L,
+                                            onToggleAudio = { url ->
+                                                if (playingUrl == url) {
+                                                    stopAudioInternal()
+                                                    playingUrl = null
+                                                    playbackPositionMs = 0L
+                                                    playbackDurationMs = 0L
+                                                    debugText = "Audio stopped"
+                                                } else {
+                                                    playAudio(
+                                                        url = url,
+                                                        onStarted = { duration ->
+                                                            playingUrl = url
+                                                            playbackDurationMs = duration
+                                                            playbackPositionMs = 0L
+                                                            debugText = "Playing audio"
+                                                        },
+                                                        onProgress = { position, duration ->
+                                                            if (playingUrl == url) {
+                                                                playbackPositionMs = position
+                                                                playbackDurationMs = duration
+                                                            }
+                                                        },
+                                                        onFinished = {
+                                                            if (playingUrl == url) {
+                                                                playingUrl = null
+                                                                playbackPositionMs = 0L
+                                                            }
+                                                        },
+                                                        onDebug = { debugText = it }
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    if (assistantTyping) {
+                                        item {
+                                            TypingBubble()
+                                        }
+                                    }
+                                }
+                            }
+
+                            InputBar(
+                                inputText = inputText,
+                                isSending = isSending,
+                                isRecording = isRecording,
+                                onInputTextChange = { inputText = it },
+                                onSendText = {
+                                    val text = inputText.text.trim()
+                                    if (text.isNotEmpty()) {
+                                        val localMessage = ChatMessage(
+                                            role = "user",
+                                            text = text,
+                                            tsMs = System.currentTimeMillis(),
+                                            audioUrl = null,
+                                            modality = "text"
+                                        )
+
+                                        messages = messages + localMessage
+                                        inputText = TextFieldValue("")
+                                        isSending = true
+
+                                        sendChatMessage(
+                                            text = text,
+                                            onResult = { updated -> messages = updated },
+                                            onUnread = { unreadCount = it },
+                                            onStage = { relationshipStage = it },
+                                            onPending = { pendingAssistant = it },
+                                            onTyping = { assistantTyping = it },
+                                            onRoutine = { activityText, mood, goal, mode, prefUser, prefAssistant, voiceAffinity ->
+                                                currentActivity = activityText
+                                                dailyMood = mood
+                                                dailyGoal = goal
+                                                selfMode = mode
+                                                preferredUserInput = prefUser
+                                                preferredAssistantOutput = prefAssistant
+                                                voiceAffinityScore = voiceAffinity
+                                            },
+                                            onDone = { isSending = false },
+                                            onDebug = { debugText = it }
+                                        )
+                                    }
+                                },
+                                onStartRecording = {
+                                    startRecording(
+                                        onStarted = {
+                                            isRecording = true
+                                            debugText = "Recording started"
+                                        },
+                                        onError = { debugText = it }
+                                    )
+                                },
+                                onStopRecording = {
+                                    stopRecording(
+                                        onStopped = { file ->
+                                            isRecording = false
+                                            debugText = "Sending audio..."
+                                            sendAudioMessage(
+                                                file = file,
+                                                onResult = { updated -> messages = updated },
+                                                onUnread = { unreadCount = it },
+                                                onStage = { relationshipStage = it },
+                                                onPending = { pendingAssistant = it },
+                                                onTyping = { assistantTyping = it },
+                                                onRoutine = { activityText, mood, goal, mode, prefUser, prefAssistant, voiceAffinity ->
+                                                    currentActivity = activityText
+                                                    dailyMood = mood
+                                                    dailyGoal = goal
+                                                    selfMode = mode
+                                                    preferredUserInput = prefUser
+                                                    preferredAssistantOutput = prefAssistant
+                                                    voiceAffinityScore = voiceAffinity
+                                                },
+                                                onDone = { },
+                                                onDebug = { debugText = it }
+                                            )
+                                        },
+                                        onError = {
+                                            isRecording = false
+                                            debugText = it
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun currentScreenInteractive(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isInteractive
+    }
+
+    private fun postDeviceState() {
+        val ts = System.currentTimeMillis()
+        val appForeground = isAppInForeground
+        val screenInteractive = currentScreenInteractive()
+
+        val json = """
+        {
+          "user_id": "$userId",
+          "device_id": "$deviceId",
+          "ts_ms": $ts,
+          "event_type": "DEVICE_STATE",
+          "payload": {
+            "app_foreground": $appForeground,
+            "screen_interactive": $screenInteractive
+          }
+        }
+        """.trimIndent()
+
+        val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url("$baseUrl/event")
+            .post(body)
+            .build()
+
+        Thread {
+            try {
+                client.newCall(request).execute().close()
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (!granted) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    1001
+                )
+            }
+        }
+    }
+
+    private fun ensureAudioPermission() {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!granted) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                1002
+            )
+        }
+    }
+
+    private fun createMessageChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                "evelyn_messages",
+                "Mensagens da Evelyn",
+                NotificationManager.IMPORTANCE_DEFAULT
+            )
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun showLocalNotification(title: String, body: String) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        val builder = NotificationCompat.Builder(this, "evelyn_messages")
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(title)
+            .setContentText(shorten(body, 100))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+
+        NotificationManagerCompat.from(this)
+            .notify((System.currentTimeMillis() % 100000).toInt(), builder.build())
+    }
+
+    private fun startRecording(
+        onStarted: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        try {
+            val outputFile = File(cacheDir, "user_audio_${System.currentTimeMillis()}.m4a")
+            currentRecordingFile = outputFile
+
+            recorder?.release()
+            recorder = null
+
+            val mediaRecorder = MediaRecorder()
+            mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            mediaRecorder.setAudioSamplingRate(44100)
+            mediaRecorder.setAudioEncodingBitRate(96000)
+            mediaRecorder.setOutputFile(outputFile.absolutePath)
+            mediaRecorder.prepare()
+            mediaRecorder.start()
+
+            recorder = mediaRecorder
+            onStarted()
+        } catch (e: Exception) {
+            onError("START RECORD ERROR: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun stopRecording(
+        onStopped: (File) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        try {
+            recorder?.apply {
+                stop()
+                reset()
+                release()
+            }
+            recorder = null
+
+            val file = currentRecordingFile
+            currentRecordingFile = null
+
+            if (file == null || !file.exists()) {
+                onError("Recording file not found")
+                return
+            }
+
+            onStopped(file)
+        } catch (e: Exception) {
+            recorder = null
+            onError("STOP RECORD ERROR: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun stopAudioInternal() {
+        playbackProgressRunnable?.let { playbackHandler.removeCallbacks(it) }
+        playbackProgressRunnable = null
+
+        try {
+            player?.stop()
+        } catch (_: Exception) {
+        }
+
+        try {
+            player?.release()
+        } catch (_: Exception) {
+        }
+
+        player = null
+        currentlyPlayingUrl = null
+    }
+
+    private fun playAudio(
+        url: String,
+        onStarted: (Long) -> Unit,
+        onProgress: (Long, Long) -> Unit,
+        onFinished: () -> Unit,
+        onDebug: (String) -> Unit
+    ) {
+        try {
+            stopAudioInternal()
+
+            val mp = MediaPlayer()
+            mp.setDataSource(url)
+            mp.setOnPreparedListener { prepared ->
+                currentlyPlayingUrl = url
+                prepared.start()
+
+                val duration = prepared.duration.toLong().coerceAtLeast(0L)
+                onStarted(duration)
+
+                val runnable = object : Runnable {
+                    override fun run() {
+                        val current = player ?: return
+                        if (!current.isPlaying) return
+
+                        val pos = current.currentPosition.toLong().coerceAtLeast(0L)
+                        val dur = current.duration.toLong().coerceAtLeast(0L)
+                        onProgress(pos, dur)
+
+                        playbackHandler.postDelayed(this, 120L)
+                    }
+                }
+
+                playbackProgressRunnable = runnable
+                playbackHandler.post(runnable)
+            }
+
+            mp.setOnCompletionListener {
+                playbackProgressRunnable?.let { runnable -> playbackHandler.removeCallbacks(runnable) }
+                playbackProgressRunnable = null
+
+                it.release()
+                if (currentlyPlayingUrl == url) {
+                    currentlyPlayingUrl = null
+                }
+                if (player === it) {
+                    player = null
+                }
+                onFinished()
+            }
+
+            mp.prepareAsync()
+            player = mp
+        } catch (e: Exception) {
+            onDebug("PLAY AUDIO ERROR: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun registerToken(
+        token: String,
+        onDebug: (String) -> Unit
+    ) {
+        val json = """
+        {
+          "user_id": "$userId",
+          "device_id": "a25",
+          "fcm_token": "$token"
+        }
+        """.trimIndent()
+
+        val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("$baseUrl/register_token")
+            .post(body)
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    Handler(Looper.getMainLooper()).post {
+                        onDebug("TOKEN REGISTER -> ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDebug("TOKEN ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun sendContext(
+        text: String,
+        onDebug: (String) -> Unit
+    ) {
+        val ts = System.currentTimeMillis()
+
+        val json = """
+        {
+          "user_id": "$userId",
+          "device_id": "$deviceId",
+          "ts_ms": $ts,
+          "text": ${text.escapeJsonString()},
+          "source": "manual"
+        }
+        """.trimIndent()
+
+        val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("$baseUrl/context")
+            .post(body)
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    Handler(Looper.getMainLooper()).post {
+                        onDebug("CONTEXT SEND -> ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDebug("CONTEXT ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun postStatusEvent(
+        userId: String,
+        deviceId: String,
+        working: Boolean,
+        duty: Boolean,
+        activity: Boolean,
+        awayAnnounced: Boolean,
+        awayNote: String,
+        onDebug: (String) -> Unit
+    ) {
+        val ts = System.currentTimeMillis()
+
+        val json = """
+        {
+          "user_id": "$userId",
+          "device_id": "$deviceId",
+          "ts_ms": $ts,
+          "event_type": "STATUS_SET",
+          "payload": {
+            "working": $working,
+            "duty": $duty,
+            "activity": $activity,
+            "away_announced": $awayAnnounced,
+            "away_note": ${awayNote.escapeJsonString()}
+          }
+        }
+        """.trimIndent()
+
+        val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url("$baseUrl/event")
+            .post(body)
+            .build()
+
+        Thread {
+            try {
+                client.newCall(request).execute().use { response ->
+                    Handler(Looper.getMainLooper()).post {
+                        onDebug("STATUS SEND -> ${response.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDebug("STATUS ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun saveAutonomy(
+        interruptionsEnabled: Boolean,
+        scarcityLevel: Int,
+        inconvenienceLevel: Int,
+        onDebug: (String) -> Unit
+    ) {
+        val json = """
+        {
+          "interruptions_enabled": $interruptionsEnabled,
+          "scarcity_level": $scarcityLevel,
+          "inconvenience_level": $inconvenienceLevel
+        }
+        """.trimIndent()
+
+        val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("$baseUrl/autonomy/$userId")
+            .post(body)
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    Handler(Looper.getMainLooper()).post {
+                        onDebug("BEHAVIOR SAVE -> ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDebug("BEHAVIOR SAVE ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun loadAutonomy(
+        onLoaded: (Boolean, Int, Int, String, String, Int) -> Unit,
+        onDebug: (String) -> Unit
+    ) {
+        val req = Request.Builder()
+            .url("$baseUrl/autonomy/$userId")
+            .get()
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    val obj = JSONObject(body)
+                    val auto = obj.getJSONObject("autonomy_settings")
+                    val prefs = obj.optJSONObject("channel_preferences")
+
+                    Handler(Looper.getMainLooper()).post {
+                        onLoaded(
+                            auto.optBoolean("interruptions_enabled", true),
+                            auto.optInt("scarcity_level", 40),
+                            auto.optInt("inconvenience_level", 35),
+                            prefs?.optString("preferred_user_input", "mixed") ?: "mixed",
+                            prefs?.optString("preferred_assistant_output", "mixed") ?: "mixed",
+                            prefs?.optInt("voice_affinity_score", 0) ?: 0
+                        )
+                        onDebug("AUTONOMY LOAD -> ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDebug("AUTONOMY LOAD ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun loadRoutine(
+        onLoaded: (String, String, String, String, String, String, Int) -> Unit,
+        onDebug: (String) -> Unit
+    ) {
+        val req = Request.Builder()
+            .url("$baseUrl/routine/$userId")
+            .get()
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    val obj = JSONObject(body)
+                    val routine = obj.getJSONObject("daily_routine")
+                    val selfState = obj.getJSONObject("self_state")
+                    val prefs = obj.optJSONObject("channel_preferences")
+
+                    Handler(Looper.getMainLooper()).post {
+                        onLoaded(
+                            routine.optString("current_activity", "..."),
+                            routine.optString("daily_mood", "..."),
+                            routine.optString("daily_goal", "..."),
+                            selfState.optString("mode", "available"),
+                            prefs?.optString("preferred_user_input", "mixed") ?: "mixed",
+                            prefs?.optString("preferred_assistant_output", "mixed") ?: "mixed",
+                            prefs?.optInt("voice_affinity_score", 0) ?: 0
+                        )
+                        onDebug("ROUTINE LOAD -> ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDebug("ROUTINE LOAD ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun loadChat(
+        onResult: (List<ChatMessage>) -> Unit,
+        onUnread: (Int) -> Unit,
+        onStage: (String) -> Unit,
+        onPending: (Boolean) -> Unit,
+        onTyping: (Boolean) -> Unit,
+        onDebug: (String) -> Unit
+    ) {
+        val req = Request.Builder()
+            .url("$baseUrl/chat/$userId")
+            .get()
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    val obj = JSONObject(body)
+                    val parsed = parseMessagesFromObject(obj)
+
+                    Handler(Looper.getMainLooper()).post {
+                        onResult(parsed)
+                        onUnread(obj.optInt("unread_assistant_count", 0))
+                        onStage(obj.optString("relationship_stage", "curiosidade"))
+                        onPending(obj.optBoolean("pending_assistant", false))
+                        onTyping(obj.optBoolean("assistant_typing", false))
+                        onDebug("CHAT LOAD -> ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDebug("CHAT LOAD ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun sendChatMessage(
+        text: String,
+        onResult: (List<ChatMessage>) -> Unit,
+        onUnread: (Int) -> Unit,
+        onStage: (String) -> Unit,
+        onPending: (Boolean) -> Unit,
+        onTyping: (Boolean) -> Unit,
+        onRoutine: (String, String, String, String, String, String, Int) -> Unit,
+        onDone: () -> Unit,
+        onDebug: (String) -> Unit
+    ) {
+        val json = """
+        {
+          "text": ${text.escapeJsonString()}
+        }
+        """.trimIndent()
+
+        val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("$baseUrl/chat/$userId/send")
+            .post(body)
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    val obj = JSONObject(bodyStr)
+                    val parsed = parseMessagesFromObject(obj)
+                    val routine = obj.optJSONObject("daily_routine")
+                    val selfState = obj.optJSONObject("self_state")
+                    val prefs = obj.optJSONObject("channel_preferences")
+
+                    Handler(Looper.getMainLooper()).post {
+                        onResult(parsed)
+                        onUnread(obj.optInt("unread_assistant_count", 0))
+                        onStage(obj.optString("relationship_stage", "curiosidade"))
+                        onPending(obj.optBoolean("pending_assistant", false))
+                        onTyping(obj.optBoolean("assistant_typing", false))
+                        onRoutine(
+                            routine?.optString("current_activity", "...") ?: "...",
+                            routine?.optString("daily_mood", "...") ?: "...",
+                            routine?.optString("daily_goal", "...") ?: "...",
+                            selfState?.optString("mode", "available") ?: "available",
+                            prefs?.optString("preferred_user_input", "mixed") ?: "mixed",
+                            prefs?.optString("preferred_assistant_output", "mixed") ?: "mixed",
+                            prefs?.optInt("voice_affinity_score", 0) ?: 0
+                        )
+                        onDone()
+                        onDebug("CHAT SEND -> ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDone()
+                    onDebug("CHAT SEND ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun sendAudioMessage(
+        file: File,
+        onResult: (List<ChatMessage>) -> Unit,
+        onUnread: (Int) -> Unit,
+        onStage: (String) -> Unit,
+        onPending: (Boolean) -> Unit,
+        onTyping: (Boolean) -> Unit,
+        onRoutine: (String, String, String, String, String, String, Int) -> Unit,
+        onDone: () -> Unit,
+        onDebug: (String) -> Unit
+    ) {
+        val fileBody = file.asRequestBody("audio/mp4".toMediaType())
+        val multipartBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", file.name, fileBody)
+            .build()
+
+        val req = Request.Builder()
+            .url("$baseUrl/chat/$userId/send_audio")
+            .post(multipartBody)
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    val obj = JSONObject(bodyStr)
+
+                    if (!obj.optBoolean("ok", false)) {
+                        Handler(Looper.getMainLooper()).post {
+                            onDone()
+                            onDebug("AUDIO SEND ERROR -> ${obj.optString("error", "unknown")}")
+                        }
+                        return@use
+                    }
+
+                    val parsed = parseMessagesFromObject(obj)
+                    val routine = obj.optJSONObject("daily_routine")
+                    val selfState = obj.optJSONObject("self_state")
+                    val prefs = obj.optJSONObject("channel_preferences")
+
+                    Handler(Looper.getMainLooper()).post {
+                        onResult(parsed)
+                        onUnread(obj.optInt("unread_assistant_count", 0))
+                        onStage(obj.optString("relationship_stage", "curiosidade"))
+                        onPending(obj.optBoolean("pending_assistant", false))
+                        onTyping(obj.optBoolean("assistant_typing", false))
+                        onRoutine(
+                            routine?.optString("current_activity", "...") ?: "...",
+                            routine?.optString("daily_mood", "...") ?: "...",
+                            routine?.optString("daily_goal", "...") ?: "...",
+                            selfState?.optString("mode", "available") ?: "available",
+                            prefs?.optString("preferred_user_input", "mixed") ?: "mixed",
+                            prefs?.optString("preferred_assistant_output", "mixed") ?: "mixed",
+                            prefs?.optInt("voice_affinity_score", 0) ?: 0
+                        )
+                        onDone()
+                        onDebug("AUDIO SEND -> ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDone()
+                    onDebug("AUDIO SEND ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            } finally {
+                try {
+                    if (file.exists()) file.delete()
+                } catch (_: Exception) {
+                }
+            }
+        }.start()
+    }
+
+    private fun pollUnread(
+        onUnread: (Int, String, String, Boolean, Boolean) -> Unit,
+        onDebug: (String) -> Unit
+    ) {
+        val req = Request.Builder()
+            .url("$baseUrl/unread/$userId")
+            .get()
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    val obj = JSONObject(body)
+
+                    Handler(Looper.getMainLooper()).post {
+                        onUnread(
+                            obj.optInt("unread_assistant_count", 0),
+                            obj.optString("relationship_stage", "curiosidade"),
+                            obj.optString("latest_unread_preview", ""),
+                            obj.optInt("pending_replies", 0) > 0,
+                            obj.optBoolean("assistant_typing", false)
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDebug("UNREAD ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun parseMessagesFromObject(obj: JSONObject): List<ChatMessage> {
+        val arr = obj.getJSONArray("messages")
+        val result = mutableListOf<ChatMessage>()
+
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+            val audioUrl = if (item.has("audio_url") && !item.isNull("audio_url")) {
+                item.getString("audio_url")
+            } else {
+                null
+            }
+
+            val modality = item.optString("modality", if (audioUrl != null) "voice" else "text")
+
+            result.add(
+                ChatMessage(
+                    role = item.getString("role"),
+                    text = item.getString("text"),
+                    tsMs = item.getLong("ts_ms"),
+                    audioUrl = audioUrl,
+                    modality = modality
+                )
+            )
+        }
+
+        return result
+    }
+}
+
+@Composable
+private fun ChatTopBar(
+    pendingAssistant: Boolean,
+    assistantTyping: Boolean,
+    onOpenSettings: () -> Unit
+) {
+    Surface(
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF075E54))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.evelyn_avatar),
+                contentDescription = "Evelyn",
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape),
+                contentScale = ContentScale.Crop
+            )
+
+            Spacer(Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Evelyn", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(
+                    text = when {
+                        assistantTyping -> "Evelyn is typing…"
+                        pendingAssistant -> "thinking…"
+                        else -> "online"
+                    },
+                    color = Color(0xFFD7F8F2),
+                    fontSize = 12.sp
+                )
+            }
+
+            Button(onClick = onOpenSettings) {
+                Text("Settings")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsPanel(
+    relationshipStage: String,
+    currentActivity: String,
+    dailyMood: String,
+    dailyGoal: String,
+    selfMode: String,
+    preferredUserInput: String,
+    preferredAssistantOutput: String,
+    voiceAffinityScore: Int,
+    working: Boolean,
+    duty: Boolean,
+    activity: Boolean,
+    awayAnnounced: Boolean,
+    awayNote: TextFieldValue,
+    interruptionsEnabled: Boolean,
+    scarcityLevel: Float,
+    inconvenienceLevel: Float,
+    contextText: TextFieldValue,
+    debugText: String,
+    onClose: () -> Unit,
+    onContextTextChange: (TextFieldValue) -> Unit,
+    onWorkingChange: (Boolean) -> Unit,
+    onDutyChange: (Boolean) -> Unit,
+    onActivityChange: (Boolean) -> Unit,
+    onAwayAnnouncedChange: (Boolean) -> Unit,
+    onAwayNoteChange: (TextFieldValue) -> Unit,
+    onInterruptionsEnabledChange: (Boolean) -> Unit,
+    onScarcityChange: (Float) -> Unit,
+    onInconvenienceChange: (Float) -> Unit,
+    onSendContext: () -> Unit,
+    onSendStatus: () -> Unit,
+    onSaveAutonomy: () -> Unit
+) {
+    val scrollState = rememberScrollState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFFF7F5F2))
+            .verticalScroll(scrollState)
+            .padding(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Conversation settings", style = MaterialTheme.typography.titleLarge)
+            Button(onClick = onClose) {
+                Text("Back")
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        SettingsCard("Current internal state") {
+            SettingsInfo("Stage", relationshipStage)
+            SettingsInfo("Mode", selfMode)
+            SettingsInfo("Mood", dailyMood)
+            SettingsInfo("Current activity", currentActivity)
+            SettingsInfo("Current goal", dailyGoal)
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        SettingsCard("Channel preference memory") {
+            SettingsInfo("Preferred user input", preferredUserInput)
+            SettingsInfo("Preferred assistant output", preferredAssistantOutput)
+            SettingsInfo("Voice affinity", voiceAffinityScore.toString())
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        SettingsCard("Quick context") {
+            OutlinedTextField(
+                value = contextText,
+                onValueChange = onContextTextChange,
+                label = { Text("Example: I'm walking in the park") },
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = 2,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    autoCorrect = true
+                )
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onSendContext) {
+                Text("Send context")
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        SettingsCard("Status") {
+            StatusRow("Working", working, onWorkingChange)
+            StatusRow("On duty", duty, onDutyChange)
+            StatusRow("Busy activity", activity, onActivityChange)
+            StatusRow("Away announced", awayAnnounced, onAwayAnnouncedChange)
+
+            Spacer(Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = awayNote,
+                onValueChange = onAwayNoteChange,
+                label = { Text("Away note") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    autoCorrect = true
+                )
+            )
+
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onSendStatus) {
+                Text("Send status")
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        SettingsCard("Behavior") {
+            StatusRow("Available for interruptions", interruptionsEnabled, onInterruptionsEnabledChange)
+
+            Spacer(Modifier.height(8.dp))
+            Text("Allowed scarcity: ${scarcityLevel.toInt()}")
+            Slider(
+                value = scarcityLevel,
+                onValueChange = onScarcityChange,
+                valueRange = 0f..100f
+            )
+
+            Spacer(Modifier.height(8.dp))
+            Text("Allowed inconvenience: ${inconvenienceLevel.toInt()}")
+            Slider(
+                value = inconvenienceLevel,
+                onValueChange = onInconvenienceChange,
+                valueRange = 0f..100f
+            )
+
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onSaveAutonomy) {
+                Text("Save behavior")
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        SettingsCard("Debug") {
+            Text(debugText, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsInfo(label: String, value: String) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun InputBar(
+    inputText: TextFieldValue,
+    isSending: Boolean,
+    isRecording: Boolean,
+    onInputTextChange: (TextFieldValue) -> Unit,
+    onSendText: () -> Unit,
+    onStartRecording: () -> Unit,
+    onStopRecording: () -> Unit
+) {
+    Surface(
+        tonalElevation = 3.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .imePadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .background(Color(0xFFF0EEE9))
+                .padding(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = onInputTextChange,
+                    label = { Text("Message") },
+                    modifier = Modifier.weight(1f),
+                    maxLines = 4,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        autoCorrect = true
+                    )
+                )
+
+                Spacer(Modifier.width(8.dp))
+
+                if (isSending) {
+                    CircularProgressIndicator(modifier = Modifier.size(38.dp))
+                } else {
+                    Button(onClick = onSendText) {
+                        Text("Send")
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!isRecording) {
+                    Button(onClick = onStartRecording) {
+                        Text("Voice")
+                    }
+                } else {
+                    Button(onClick = onStopRecording) {
+                        Text("Stop")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TypingBubble() {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Start
+    ) {
+        Surface(
+            color = Color.White,
+            shape = RoundedCornerShape(18.dp),
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth(0.45f)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SoundWaveMini(active = true)
+                Spacer(Modifier.width(8.dp))
+                Text("Evelyn is typing…", color = Color.Gray)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(
+    msg: ChatMessage,
+    isPlaying: Boolean,
+    playbackPositionMs: Long,
+    playbackDurationMs: Long,
+    onToggleAudio: (String) -> Unit
+) {
+    val isUser = msg.role == "user"
+    val bubbleColor = if (isUser) Color(0xFFDCF8C6) else Color.White
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+    ) {
+        Surface(
+            color = bubbleColor,
+            shape = RoundedCornerShape(16.dp),
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth(0.82f)
+        ) {
+            Column(Modifier.padding(10.dp)) {
+                if (msg.audioUrl.isNullOrBlank()) {
+                    Text(
+                        text = msg.text,
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                } else {
+                    AudioMessageBubble(
+                        text = msg.text,
+                        isPlaying = isPlaying,
+                        playbackPositionMs = playbackPositionMs,
+                        playbackDurationMs = playbackDurationMs,
+                        onToggle = { onToggleAudio(msg.audioUrl) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioMessageBubble(
+    text: String,
+    isPlaying: Boolean,
+    playbackPositionMs: Long,
+    playbackDurationMs: Long,
+    onToggle: () -> Unit
+) {
+    val progress = if (playbackDurationMs > 0L) {
+        (playbackPositionMs.toFloat() / playbackDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(onClick = onToggle) {
+                Text(if (isPlaying) "Pause" else "Play")
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            SoundWaveMini(active = isPlaying)
+
+            Spacer(Modifier.width(8.dp))
+
+            Text(
+                text = formatDuration(
+                    if (isPlaying && playbackPositionMs > 0L) playbackPositionMs else playbackDurationMs
+                ),
+                color = Color.Gray,
+                fontSize = 12.sp
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        LinearProgressIndicator(
+            progress = progress,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color(0xFF444444)
+        )
+    }
+}
+
+@Composable
+private fun SoundWaveMini(active: Boolean) {
+    val infinite = rememberInfiniteTransition(label = "wave")
+    val a1 by infinite.animateFloat(
+        initialValue = 8f,
+        targetValue = 20f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 700
+                20f at 250
+                10f at 500
+            },
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "a1"
+    )
+    val a2 by infinite.animateFloat(
+        initialValue = 12f,
+        targetValue = 24f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 700
+                24f at 180
+                12f at 430
+            },
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "a2"
+    )
+    val a3 by infinite.animateFloat(
+        initialValue = 10f,
+        targetValue = 18f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 700
+                18f at 300
+                9f at 560
+            },
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "a3"
+    )
+    val a4 by infinite.animateFloat(
+        initialValue = 14f,
+        targetValue = 26f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 700
+                26f at 200
+                13f at 470
+            },
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "a4"
+    )
+
+    val bars = if (active) listOf(a1, a2, a3, a4) else listOf(8f, 12f, 10f, 14f)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        bars.forEach { h ->
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(h.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF34B7F1))
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSeconds = (ms / 1000L).toInt().coerceAtLeast(0)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return "%d:%02d".format(minutes, seconds)
+}
+
+private fun String.escapeJsonString(): String {
+    val escaped = this
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    return "\"$escaped\""
+}
+
+private fun shorten(text: String, max: Int): String {
+    return if (text.length <= max) {
+        text
+    } else {
+        text.substring(0, max).trimEnd() + "..."
+    }
+}
