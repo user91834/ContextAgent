@@ -98,6 +98,14 @@ data class ChatMessage(
     val modality: String
 )
 
+data class AssistantMessageOut(
+    val text: String,
+    val modality: String,
+    val delayMs: Long = 0L,
+    val sequenceId: String? = null,
+    val audioUrl: String? = null
+)
+
 class MainActivity : ComponentActivity() {
 
     private val baseUrl = "https://evelyn-backend.onrender.com"
@@ -440,12 +448,14 @@ class MainActivity : ComponentActivity() {
                                             modality = "text"
                                         )
 
-                                        messages = messages + localMessage
+                                        val snapshotMessages = messages + localMessage
+                                        messages = snapshotMessages
                                         inputText = TextFieldValue("")
                                         isSending = true
 
                                         sendChatMessage(
                                             text = text,
+                                            currentMessages = snapshotMessages,
                                             onResult = { updated -> messages = updated },
                                             onUnread = { unreadCount = it },
                                             onStage = { relationshipStage = it },
@@ -481,6 +491,7 @@ class MainActivity : ComponentActivity() {
                                             debugText = "Sending audio..."
                                             sendAudioMessage(
                                                 file = file,
+                                                currentMessages = messages,
                                                 onResult = { updated -> messages = updated },
                                                 onUnread = { unreadCount = it },
                                                 onStage = { relationshipStage = it },
@@ -516,6 +527,70 @@ class MainActivity : ComponentActivity() {
     private fun currentScreenInteractive(): Boolean {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         return pm.isInteractive
+    }
+
+    private fun appendAssistantMessage(
+        currentMessages: List<ChatMessage>,
+        text: String,
+        modality: String,
+        audioUrl: String? = null,
+        tsMs: Long = System.currentTimeMillis()
+    ): List<ChatMessage> {
+        return currentMessages + ChatMessage(
+            role = "assistant",
+            text = text,
+            tsMs = tsMs,
+            audioUrl = audioUrl,
+            modality = modality
+        )
+    }
+
+    private fun mergeMessagesPreferFresh(
+        currentMessages: List<ChatMessage>,
+        incomingMessages: List<ChatMessage>
+    ): List<ChatMessage> {
+        if (incomingMessages.isEmpty()) return currentMessages
+        if (currentMessages.isEmpty()) return incomingMessages
+
+        val merged = currentMessages.toMutableList()
+
+        for (incoming in incomingMessages) {
+            val alreadyExists = merged.any { existing ->
+                existing.role == incoming.role &&
+                        existing.text == incoming.text &&
+                        existing.audioUrl == incoming.audioUrl &&
+                        kotlin.math.abs(existing.tsMs - incoming.tsMs) <= 3000L
+            }
+
+            if (!alreadyExists) {
+                merged.add(incoming)
+            }
+        }
+
+        return merged.sortedBy { it.tsMs }
+    }
+
+    private fun scheduleAssistantMessages(
+        currentMessages: List<ChatMessage>,
+        responseMessages: List<AssistantMessageOut>,
+        onMessagesUpdated: (List<ChatMessage>) -> Unit
+    ) {
+        var base = currentMessages
+
+        responseMessages.forEach { msg ->
+            val delayMs = msg.delayMs.coerceAtLeast(0L)
+
+            Handler(Looper.getMainLooper()).postDelayed({
+                base = appendAssistantMessage(
+                    currentMessages = base,
+                    text = msg.text,
+                    modality = msg.modality,
+                    audioUrl = msg.audioUrl,
+                    tsMs = System.currentTimeMillis()
+                )
+                onMessagesUpdated(base)
+            }, delayMs)
+        }
     }
 
     private fun postDeviceState() {
@@ -1014,6 +1089,7 @@ class MainActivity : ComponentActivity() {
 
     private fun sendChatMessage(
         text: String,
+        currentMessages: List<ChatMessage>,
         onResult: (List<ChatMessage>) -> Unit,
         onUnread: (Int) -> Unit,
         onStage: (String) -> Unit,
@@ -1040,13 +1116,23 @@ class MainActivity : ComponentActivity() {
                 client.newCall(req).execute().use { resp ->
                     val bodyStr = resp.body?.string().orEmpty()
                     val obj = JSONObject(bodyStr)
-                    val parsed = parseMessagesFromObject(obj)
+                    val parsedChat = parseMessagesFromObject(obj)
+                    val responseMessages = parseAssistantMessagesOut(obj)
                     val routine = obj.optJSONObject("daily_routine")
                     val selfState = obj.optJSONObject("self_state")
                     val prefs = obj.optJSONObject("channel_preferences")
 
                     Handler(Looper.getMainLooper()).post {
-                        onResult(parsed)
+                        if (responseMessages.isNotEmpty()) {
+                            scheduleAssistantMessages(
+                                currentMessages = currentMessages,
+                                responseMessages = responseMessages,
+                                onMessagesUpdated = onResult
+                            )
+                        } else {
+                            onResult(mergeMessagesPreferFresh(currentMessages, parsedChat))
+                        }
+
                         onUnread(obj.optInt("unread_assistant_count", 0))
                         onStage(obj.optString("relationship_stage", "curiosidade"))
                         onPending(obj.optBoolean("pending_assistant", false))
@@ -1075,6 +1161,7 @@ class MainActivity : ComponentActivity() {
 
     private fun sendAudioMessage(
         file: File,
+        currentMessages: List<ChatMessage>,
         onResult: (List<ChatMessage>) -> Unit,
         onUnread: (Int) -> Unit,
         onStage: (String) -> Unit,
@@ -1109,13 +1196,23 @@ class MainActivity : ComponentActivity() {
                         return@use
                     }
 
-                    val parsed = parseMessagesFromObject(obj)
+                    val parsedChat = parseMessagesFromObject(obj)
+                    val responseMessages = parseAssistantMessagesOut(obj)
                     val routine = obj.optJSONObject("daily_routine")
                     val selfState = obj.optJSONObject("self_state")
                     val prefs = obj.optJSONObject("channel_preferences")
 
                     Handler(Looper.getMainLooper()).post {
-                        onResult(parsed)
+                        if (responseMessages.isNotEmpty()) {
+                            scheduleAssistantMessages(
+                                currentMessages = currentMessages,
+                                responseMessages = responseMessages,
+                                onMessagesUpdated = onResult
+                            )
+                        } else {
+                            onResult(mergeMessagesPreferFresh(currentMessages, parsedChat))
+                        }
+
                         onUnread(obj.optInt("unread_assistant_count", 0))
                         onStage(obj.optString("relationship_stage", "curiosidade"))
                         onPending(obj.optBoolean("pending_assistant", false))
@@ -1178,6 +1275,37 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }.start()
+    }
+
+    private fun parseAssistantMessagesOut(obj: JSONObject): List<AssistantMessageOut> {
+        val result = mutableListOf<AssistantMessageOut>()
+        val arr = obj.optJSONArray("messages") ?: return emptyList()
+
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+
+            val audioUrl = if (item.has("audio_url") && !item.isNull("audio_url")) {
+                item.getString("audio_url")
+            } else {
+                null
+            }
+
+            result.add(
+                AssistantMessageOut(
+                    text = item.optString("text", ""),
+                    modality = item.optString("modality", if (audioUrl != null) "voice" else "text"),
+                    delayMs = item.optLong("delay_ms", 0L),
+                    sequenceId = if (item.has("sequence_id") && !item.isNull("sequence_id")) {
+                        item.getString("sequence_id")
+                    } else {
+                        null
+                    },
+                    audioUrl = audioUrl
+                )
+            )
+        }
+
+        return result
     }
 
     private fun parseMessagesFromObject(obj: JSONObject): List<ChatMessage> {
