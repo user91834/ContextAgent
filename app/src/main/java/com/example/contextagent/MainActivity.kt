@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
     private val baseUrl = "https://evelyn-backend.onrender.com"
     private val userId = "elieser"
     private val client = OkHttpClient()
-    private val deviceId = UUID.randomUUID().toString()
+    private val deviceId by lazy { getOrCreateDeviceId() }
 
     private var recorder: MediaRecorder? = null
     private var currentRecordingFile: File? = null
@@ -524,6 +524,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun getOrCreateDeviceId(): String {
+        val prefs = getSharedPreferences("evelyn_prefs", MODE_PRIVATE)
+        val existing = prefs.getString("device_id", null)
+        if (!existing.isNullOrBlank()) return existing
+
+        val created = UUID.randomUUID().toString()
+        prefs.edit().putString("device_id", created).apply()
+        return created
+    }
+
     private fun currentScreenInteractive(): Boolean {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         return pm.isInteractive
@@ -825,12 +835,12 @@ class MainActivity : ComponentActivity() {
         onDebug: (String) -> Unit
     ) {
         val json = """
-        {
-          "user_id": "$userId",
-          "device_id": "a25",
-          "fcm_token": "$token"
-        }
-        """.trimIndent()
+    {
+      "user_id": "$userId",
+      "device_id": "$deviceId",
+      "fcm_token": "$token"
+    }
+    """.trimIndent()
 
         val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
         val req = Request.Builder()
