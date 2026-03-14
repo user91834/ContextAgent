@@ -155,8 +155,9 @@ class MainActivity : ComponentActivity() {
             var messages by remember { mutableStateOf(listOf<ChatMessage>()) }
             var inputText by remember { mutableStateOf(TextFieldValue("")) }
             var contextText by remember { mutableStateOf(TextFieldValue("")) }
+
             var unreadCount by remember { mutableIntStateOf(0) }
-            var relationshipStage by remember { mutableStateOf("curiosidade") }
+            var relationshipMode by remember { mutableStateOf("friendship") }
             var isSending by remember { mutableStateOf(false) }
             var isRecording by remember { mutableStateOf(false) }
             var pendingAssistant by remember { mutableStateOf(false) }
@@ -167,14 +168,24 @@ class MainActivity : ComponentActivity() {
             var playbackPositionMs by remember { mutableLongStateOf(0L) }
             var playbackDurationMs by remember { mutableLongStateOf(0L) }
 
-            var currentActivity by remember { mutableStateOf("...") }
-            var dailyMood by remember { mutableStateOf("...") }
-            var dailyGoal by remember { mutableStateOf("...") }
-            var selfMode by remember { mutableStateOf("available") }
+            var currentActivity by remember { mutableStateOf("...") } // legado, pode manter por enquanto
+            var currentPartOfDay by remember { mutableStateOf("...") }
+            var currentTimezone by remember { mutableStateOf("America/Sao_Paulo") }
 
             var preferredUserInput by remember { mutableStateOf("mixed") }
             var preferredAssistantOutput by remember { mutableStateOf("mixed") }
             var voiceAffinityScore by remember { mutableIntStateOf(0) }
+
+            var inactiveDeliveryMode by remember { mutableStateOf("text") }
+            var allowBackgroundAudio by remember { mutableStateOf(false) }
+            var allowLockscreenAudio by remember { mutableStateOf(false) }
+            var insistentMode by remember { mutableStateOf(false) }
+
+            var relationshipModeDraft by remember { mutableStateOf("friendship") }
+            var inactiveDeliveryModeDraft by remember { mutableStateOf("text") }
+            var allowBackgroundAudioDraft by remember { mutableStateOf(false) }
+            var allowLockscreenAudioDraft by remember { mutableStateOf(false) }
+            var insistentModeDraft by remember { mutableStateOf(false) }
 
             var working by remember { mutableStateOf(false) }
             var duty by remember { mutableStateOf(false) }
@@ -211,9 +222,27 @@ class MainActivity : ComponentActivity() {
                 loadChat(
                     onResult = { loaded -> messages = loaded },
                     onUnread = { unreadCount = it },
-                    onStage = { relationshipStage = it },
+                    onRelationshipMode = {
+                        relationshipMode = it
+                        relationshipModeDraft = it
+                    },
                     onPending = { pendingAssistant = it },
                     onTyping = { assistantTyping = it },
+                    onDeliveryLoaded = { mode, bgAudio, lockAudio, insist ->
+                        inactiveDeliveryMode = mode
+                        allowBackgroundAudio = bgAudio
+                        allowLockscreenAudio = lockAudio
+                        insistentMode = insist
+
+                        inactiveDeliveryModeDraft = mode
+                        allowBackgroundAudioDraft = bgAudio
+                        allowLockscreenAudioDraft = lockAudio
+                        insistentModeDraft = insist
+                    },
+                    onTemporalLoaded = { partOfDay, timezone ->
+                        currentPartOfDay = partOfDay
+                        currentTimezone = timezone
+                    },
                     onDebug = { msg -> debugText = msg }
                 )
 
@@ -230,13 +259,10 @@ class MainActivity : ComponentActivity() {
                 )
 
                 loadRoutine(
-                    onLoaded = { activityText, mood, goal, mode, prefUser, prefAssistant, voiceAffinity ->
+                    onLoaded = { activityText, partOfDay, timezone, voiceAffinity ->
                         currentActivity = activityText
-                        dailyMood = mood
-                        dailyGoal = goal
-                        selfMode = mode
-                        preferredUserInput = prefUser
-                        preferredAssistantOutput = prefAssistant
+                        currentPartOfDay = partOfDay
+                        currentTimezone = timezone
                         voiceAffinityScore = voiceAffinity
                     },
                     onDebug = { msg -> debugText = msg }
@@ -249,7 +275,7 @@ class MainActivity : ComponentActivity() {
                     postDeviceState()
 
                     pollUnread(
-                        onUnread = { count, stage, preview, pending, typing ->
+                        onUnread = { count, mode, preview, pending, typing, partOfDay, timezone ->
                             val hasNewUnread = count > lastUnread && count > 0
 
                             if (hasNewUnread && !isAppInForeground && preview.isNotBlank()) {
@@ -260,30 +286,48 @@ class MainActivity : ComponentActivity() {
                                 loadChat(
                                     onResult = { loaded -> messages = loaded },
                                     onUnread = { unreadCount = it },
-                                    onStage = { relationshipStage = it },
+                                    onRelationshipMode = {
+                                        relationshipMode = it
+                                        relationshipModeDraft = it
+                                    },
                                     onPending = { pendingAssistant = it },
                                     onTyping = { assistantTyping = it },
+                                    onDeliveryLoaded = { modeDelivery, bgAudio, lockAudio, insist ->
+                                        inactiveDeliveryMode = modeDelivery
+                                        allowBackgroundAudio = bgAudio
+                                        allowLockscreenAudio = lockAudio
+                                        insistentMode = insist
+
+                                        inactiveDeliveryModeDraft = modeDelivery
+                                        allowBackgroundAudioDraft = bgAudio
+                                        allowLockscreenAudioDraft = lockAudio
+                                        insistentModeDraft = insist
+                                    },
+                                    onTemporalLoaded = { pod, tz ->
+                                        currentPartOfDay = pod
+                                        currentTimezone = tz
+                                    },
                                     onDebug = { msg -> debugText = msg }
                                 )
                             }
 
                             lastUnread = count
                             unreadCount = count
-                            relationshipStage = stage
+                            relationshipMode = mode
+                            relationshipModeDraft = mode
                             pendingAssistant = pending
                             assistantTyping = typing
+                            currentPartOfDay = partOfDay
+                            currentTimezone = timezone
                         },
                         onDebug = { msg -> debugText = msg }
                     )
 
                     loadRoutine(
-                        onLoaded = { activityText, mood, goal, mode, prefUser, prefAssistant, voiceAffinity ->
+                        onLoaded = { activityText, partOfDay, timezone, voiceAffinity ->
                             currentActivity = activityText
-                            dailyMood = mood
-                            dailyGoal = goal
-                            selfMode = mode
-                            preferredUserInput = prefUser
-                            preferredAssistantOutput = prefAssistant
+                            currentPartOfDay = partOfDay
+                            currentTimezone = timezone
                             voiceAffinityScore = voiceAffinity
                         },
                         onDebug = { msg -> debugText = msg }
@@ -315,11 +359,19 @@ class MainActivity : ComponentActivity() {
 
                         if (settingsOpen) {
                             SettingsPanel(
-                                relationshipStage = relationshipStage,
+                                relationshipMode = relationshipMode,
                                 currentActivity = currentActivity,
-                                dailyMood = dailyMood,
-                                dailyGoal = dailyGoal,
-                                selfMode = selfMode,
+                                currentPartOfDay = currentPartOfDay,
+                                currentTimezone = currentTimezone,
+                                inactiveDeliveryMode = inactiveDeliveryMode,
+                                allowBackgroundAudio = allowBackgroundAudio,
+                                allowLockscreenAudio = allowLockscreenAudio,
+                                insistentMode = insistentMode,
+                                relationshipModeDraft = relationshipModeDraft,
+                                inactiveDeliveryModeDraft = inactiveDeliveryModeDraft,
+                                allowBackgroundAudioDraft = allowBackgroundAudioDraft,
+                                allowLockscreenAudioDraft = allowLockscreenAudioDraft,
+                                insistentModeDraft = insistentModeDraft,
                                 preferredUserInput = preferredUserInput,
                                 preferredAssistantOutput = preferredAssistantOutput,
                                 voiceAffinityScore = voiceAffinityScore,
@@ -343,6 +395,11 @@ class MainActivity : ComponentActivity() {
                                 onInterruptionsEnabledChange = { interruptionsEnabled = it },
                                 onScarcityChange = { scarcityLevel = it },
                                 onInconvenienceChange = { inconvenienceLevel = it },
+                                onRelationshipModeDraftChange = { relationshipModeDraft = it },
+                                onInactiveDeliveryModeDraftChange = { inactiveDeliveryModeDraft = it },
+                                onAllowBackgroundAudioDraftChange = { allowBackgroundAudioDraft = it },
+                                onAllowLockscreenAudioDraftChange = { allowLockscreenAudioDraft = it },
+                                onInsistentModeDraftChange = { insistentModeDraft = it },
                                 onSendContext = {
                                     val text = contextText.text.trim()
                                     if (text.isNotBlank()) {
@@ -367,6 +424,36 @@ class MainActivity : ComponentActivity() {
                                         interruptionsEnabled = interruptionsEnabled,
                                         scarcityLevel = scarcityLevel.toInt(),
                                         inconvenienceLevel = inconvenienceLevel.toInt(),
+                                        onDebug = { debugText = it }
+                                    )
+                                },
+                                onSaveRelationshipMode = {
+                                    saveRelationshipMode(
+                                        mode = relationshipModeDraft,
+                                        onSaved = { savedMode ->
+                                            relationshipMode = savedMode
+                                            relationshipModeDraft = savedMode
+                                        },
+                                        onDebug = { debugText = it }
+                                    )
+                                },
+                                onSaveDeliveryPreferences = {
+                                    saveDeliveryPreferences(
+                                        inactiveDeliveryMode = inactiveDeliveryModeDraft,
+                                        allowBackgroundAudio = allowBackgroundAudioDraft,
+                                        allowLockscreenAudio = allowLockscreenAudioDraft,
+                                        insistentMode = insistentModeDraft,
+                                        onSaved = { mode, bg, lock, insist ->
+                                            inactiveDeliveryMode = mode
+                                            allowBackgroundAudio = bg
+                                            allowLockscreenAudio = lock
+                                            insistentMode = insist
+
+                                            inactiveDeliveryModeDraft = mode
+                                            allowBackgroundAudioDraft = bg
+                                            allowLockscreenAudioDraft = lock
+                                            insistentModeDraft = insist
+                                        },
                                         onDebug = { debugText = it }
                                     )
                                 }
@@ -458,14 +545,16 @@ class MainActivity : ComponentActivity() {
                                             currentMessages = snapshotMessages,
                                             onResult = { updated -> messages = updated },
                                             onUnread = { unreadCount = it },
-                                            onStage = { relationshipStage = it },
+                                            onRelationshipMode = {
+                                                relationshipMode = it
+                                                relationshipModeDraft = it
+                                            },
                                             onPending = { pendingAssistant = it },
                                             onTyping = { assistantTyping = it },
-                                            onRoutine = { activityText, mood, goal, mode, prefUser, prefAssistant, voiceAffinity ->
+                                            onRoutine = { activityText, partOfDay, timezone, prefUser, prefAssistant, voiceAffinity ->
                                                 currentActivity = activityText
-                                                dailyMood = mood
-                                                dailyGoal = goal
-                                                selfMode = mode
+                                                currentPartOfDay = partOfDay
+                                                currentTimezone = timezone
                                                 preferredUserInput = prefUser
                                                 preferredAssistantOutput = prefAssistant
                                                 voiceAffinityScore = voiceAffinity
@@ -494,14 +583,16 @@ class MainActivity : ComponentActivity() {
                                                 currentMessages = messages,
                                                 onResult = { updated -> messages = updated },
                                                 onUnread = { unreadCount = it },
-                                                onStage = { relationshipStage = it },
+                                                onRelationshipMode = {
+                                                    relationshipMode = it
+                                                    relationshipModeDraft = it
+                                                },
                                                 onPending = { pendingAssistant = it },
                                                 onTyping = { assistantTyping = it },
-                                                onRoutine = { activityText, mood, goal, mode, prefUser, prefAssistant, voiceAffinity ->
+                                                onRoutine = { activityText, partOfDay, timezone, prefUser, prefAssistant, voiceAffinity ->
                                                     currentActivity = activityText
-                                                    dailyMood = mood
-                                                    dailyGoal = goal
-                                                    selfMode = mode
+                                                    currentPartOfDay = partOfDay
+                                                    currentTimezone = timezone
                                                     preferredUserInput = prefUser
                                                     preferredAssistantOutput = prefAssistant
                                                     voiceAffinityScore = voiceAffinity
@@ -1021,8 +1112,95 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
+    private fun saveRelationshipMode(
+        mode: String,
+        onSaved: (String) -> Unit,
+        onDebug: (String) -> Unit
+    ) {
+        val json = """
+    {
+      "mode": ${mode.escapeJsonString()}
+    }
+    """.trimIndent()
+
+        val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("$baseUrl/relationship_mode/$userId")
+            .post(body)
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    val obj = JSONObject(bodyStr)
+                    val relationshipStructure = obj.optJSONObject("relationship_structure")
+                    val currentMode =
+                        relationshipStructure?.optString("current_mode", mode) ?: mode
+
+                    Handler(Looper.getMainLooper()).post {
+                        onSaved(currentMode)
+                        onDebug("RELATIONSHIP MODE SAVE -> ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDebug("RELATIONSHIP MODE ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun saveDeliveryPreferences(
+        inactiveDeliveryMode: String,
+        allowBackgroundAudio: Boolean,
+        allowLockscreenAudio: Boolean,
+        insistentMode: Boolean,
+        onSaved: (String, Boolean, Boolean, Boolean) -> Unit,
+        onDebug: (String) -> Unit
+    ) {
+        val json = """
+    {
+      "inactive_delivery_mode": ${inactiveDeliveryMode.escapeJsonString()},
+      "allow_background_audio": $allowBackgroundAudio,
+      "allow_lockscreen_audio": $allowLockscreenAudio,
+      "insistent_mode": $insistentMode
+    }
+    """.trimIndent()
+
+        val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("$baseUrl/delivery_preferences/$userId")
+            .post(body)
+            .build()
+
+        Thread {
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    val obj = JSONObject(bodyStr)
+                    val prefs = obj.optJSONObject("delivery_preferences")
+
+                    Handler(Looper.getMainLooper()).post {
+                        onSaved(
+                            prefs?.optString("inactive_delivery_mode", inactiveDeliveryMode) ?: inactiveDeliveryMode,
+                            prefs?.optBoolean("allow_background_audio", allowBackgroundAudio) ?: allowBackgroundAudio,
+                            prefs?.optBoolean("allow_lockscreen_audio", allowLockscreenAudio) ?: allowLockscreenAudio,
+                            prefs?.optBoolean("insistent_mode", insistentMode) ?: insistentMode
+                        )
+                        onDebug("DELIVERY PREFS SAVE -> ${resp.code}")
+                    }
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    onDebug("DELIVERY PREFS ERROR: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
     private fun loadRoutine(
-        onLoaded: (String, String, String, String, String, String, Int) -> Unit,
+        onLoaded: (String, String, String, Int) -> Unit,
         onDebug: (String) -> Unit
     ) {
         val req = Request.Builder()
@@ -1035,18 +1213,16 @@ class MainActivity : ComponentActivity() {
                 client.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     val obj = JSONObject(body)
-                    val routine = obj.getJSONObject("daily_routine")
-                    val selfState = obj.getJSONObject("self_state")
+
+                    val legacyRoutine = obj.optJSONObject("daily_routine_legacy")
+                    val temporalContext = obj.optJSONObject("temporal_context")
                     val prefs = obj.optJSONObject("channel_preferences")
 
                     Handler(Looper.getMainLooper()).post {
                         onLoaded(
-                            routine.optString("current_activity", "..."),
-                            routine.optString("daily_mood", "..."),
-                            routine.optString("daily_goal", "..."),
-                            selfState.optString("mode", "available"),
-                            prefs?.optString("preferred_user_input", "mixed") ?: "mixed",
-                            prefs?.optString("preferred_assistant_output", "mixed") ?: "mixed",
+                            legacyRoutine?.optString("current_activity", "...") ?: "...",
+                            temporalContext?.optString("part_of_day", "...") ?: "...",
+                            temporalContext?.optString("timezone", "America/Sao_Paulo") ?: "America/Sao_Paulo",
                             prefs?.optInt("voice_affinity_score", 0) ?: 0
                         )
                         onDebug("ROUTINE LOAD -> ${resp.code}")
@@ -1063,9 +1239,11 @@ class MainActivity : ComponentActivity() {
     private fun loadChat(
         onResult: (List<ChatMessage>) -> Unit,
         onUnread: (Int) -> Unit,
-        onStage: (String) -> Unit,
+        onRelationshipMode: (String) -> Unit,
         onPending: (Boolean) -> Unit,
         onTyping: (Boolean) -> Unit,
+        onDeliveryLoaded: (String, Boolean, Boolean, Boolean) -> Unit,
+        onTemporalLoaded: (String, String) -> Unit,
         onDebug: (String) -> Unit
     ) {
         val req = Request.Builder()
@@ -1080,12 +1258,28 @@ class MainActivity : ComponentActivity() {
                     val obj = JSONObject(body)
                     val parsed = parseMessagesFromObject(obj)
 
+                    val relationshipStructure = obj.optJSONObject("relationship_structure")
+                    val deliveryPreferences = obj.optJSONObject("delivery_preferences")
+                    val temporalContext = obj.optJSONObject("temporal_context")
+
                     Handler(Looper.getMainLooper()).post {
                         onResult(parsed)
                         onUnread(obj.optInt("unread_assistant_count", 0))
-                        onStage(obj.optString("relationship_stage", "curiosidade"))
+                        onRelationshipMode(
+                            relationshipStructure?.optString("current_mode", "friendship") ?: "friendship"
+                        )
                         onPending(obj.optBoolean("pending_assistant", false))
                         onTyping(obj.optBoolean("assistant_typing", false))
+                        onDeliveryLoaded(
+                            deliveryPreferences?.optString("inactive_delivery_mode", "text") ?: "text",
+                            deliveryPreferences?.optBoolean("allow_background_audio", false) ?: false,
+                            deliveryPreferences?.optBoolean("allow_lockscreen_audio", false) ?: false,
+                            deliveryPreferences?.optBoolean("insistent_mode", false) ?: false
+                        )
+                        onTemporalLoaded(
+                            temporalContext?.optString("part_of_day", "...") ?: "...",
+                            temporalContext?.optString("timezone", "America/Sao_Paulo") ?: "America/Sao_Paulo"
+                        )
                         onDebug("CHAT LOAD -> ${resp.code}")
                     }
                 }
@@ -1102,18 +1296,18 @@ class MainActivity : ComponentActivity() {
         currentMessages: List<ChatMessage>,
         onResult: (List<ChatMessage>) -> Unit,
         onUnread: (Int) -> Unit,
-        onStage: (String) -> Unit,
+        onRelationshipMode: (String) -> Unit,
         onPending: (Boolean) -> Unit,
         onTyping: (Boolean) -> Unit,
-        onRoutine: (String, String, String, String, String, String, Int) -> Unit,
+        onRoutine: (String, String, String, String, String, Int) -> Unit,
         onDone: () -> Unit,
         onDebug: (String) -> Unit
     ) {
         val json = """
-        {
-          "text": ${text.escapeJsonString()}
-        }
-        """.trimIndent()
+    {
+      "text": ${text.escapeJsonString()}
+    }
+    """.trimIndent()
 
         val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
         val req = Request.Builder()
@@ -1126,10 +1320,12 @@ class MainActivity : ComponentActivity() {
                 client.newCall(req).execute().use { resp ->
                     val bodyStr = resp.body?.string().orEmpty()
                     val obj = JSONObject(bodyStr)
+
                     val parsedChat = parseMessagesFromObject(obj)
                     val responseMessages = parseAssistantMessagesOut(obj)
-                    val routine = obj.optJSONObject("daily_routine")
-                    val selfState = obj.optJSONObject("self_state")
+                    val relationshipStructure = obj.optJSONObject("relationship_structure")
+                    val temporalContext = obj.optJSONObject("temporal_context")
+                    val legacyRoutine = obj.optJSONObject("daily_routine_legacy")
                     val prefs = obj.optJSONObject("channel_preferences")
 
                     Handler(Looper.getMainLooper()).post {
@@ -1144,14 +1340,15 @@ class MainActivity : ComponentActivity() {
                         }
 
                         onUnread(obj.optInt("unread_assistant_count", 0))
-                        onStage(obj.optString("relationship_stage", "curiosidade"))
+                        onRelationshipMode(
+                            relationshipStructure?.optString("current_mode", "friendship") ?: "friendship"
+                        )
                         onPending(obj.optBoolean("pending_assistant", false))
                         onTyping(obj.optBoolean("assistant_typing", false))
                         onRoutine(
-                            routine?.optString("current_activity", "...") ?: "...",
-                            routine?.optString("daily_mood", "...") ?: "...",
-                            routine?.optString("daily_goal", "...") ?: "...",
-                            selfState?.optString("mode", "available") ?: "available",
+                            legacyRoutine?.optString("current_activity", "...") ?: "...",
+                            temporalContext?.optString("part_of_day", "...") ?: "...",
+                            temporalContext?.optString("timezone", "America/Sao_Paulo") ?: "America/Sao_Paulo",
                             prefs?.optString("preferred_user_input", "mixed") ?: "mixed",
                             prefs?.optString("preferred_assistant_output", "mixed") ?: "mixed",
                             prefs?.optInt("voice_affinity_score", 0) ?: 0
@@ -1174,10 +1371,10 @@ class MainActivity : ComponentActivity() {
         currentMessages: List<ChatMessage>,
         onResult: (List<ChatMessage>) -> Unit,
         onUnread: (Int) -> Unit,
-        onStage: (String) -> Unit,
+        onRelationshipMode: (String) -> Unit,
         onPending: (Boolean) -> Unit,
         onTyping: (Boolean) -> Unit,
-        onRoutine: (String, String, String, String, String, String, Int) -> Unit,
+        onRoutine: (String, String, String, String, String, Int) -> Unit,
         onDone: () -> Unit,
         onDebug: (String) -> Unit
     ) {
@@ -1208,8 +1405,9 @@ class MainActivity : ComponentActivity() {
 
                     val parsedChat = parseMessagesFromObject(obj)
                     val responseMessages = parseAssistantMessagesOut(obj)
-                    val routine = obj.optJSONObject("daily_routine")
-                    val selfState = obj.optJSONObject("self_state")
+                    val relationshipStructure = obj.optJSONObject("relationship_structure")
+                    val temporalContext = obj.optJSONObject("temporal_context")
+                    val legacyRoutine = obj.optJSONObject("daily_routine_legacy")
                     val prefs = obj.optJSONObject("channel_preferences")
 
                     Handler(Looper.getMainLooper()).post {
@@ -1224,14 +1422,15 @@ class MainActivity : ComponentActivity() {
                         }
 
                         onUnread(obj.optInt("unread_assistant_count", 0))
-                        onStage(obj.optString("relationship_stage", "curiosidade"))
+                        onRelationshipMode(
+                            relationshipStructure?.optString("current_mode", "friendship") ?: "friendship"
+                        )
                         onPending(obj.optBoolean("pending_assistant", false))
                         onTyping(obj.optBoolean("assistant_typing", false))
                         onRoutine(
-                            routine?.optString("current_activity", "...") ?: "...",
-                            routine?.optString("daily_mood", "...") ?: "...",
-                            routine?.optString("daily_goal", "...") ?: "...",
-                            selfState?.optString("mode", "available") ?: "available",
+                            legacyRoutine?.optString("current_activity", "...") ?: "...",
+                            temporalContext?.optString("part_of_day", "...") ?: "...",
+                            temporalContext?.optString("timezone", "America/Sao_Paulo") ?: "America/Sao_Paulo",
                             prefs?.optString("preferred_user_input", "mixed") ?: "mixed",
                             prefs?.optString("preferred_assistant_output", "mixed") ?: "mixed",
                             prefs?.optInt("voice_affinity_score", 0) ?: 0
@@ -1255,7 +1454,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pollUnread(
-        onUnread: (Int, String, String, Boolean, Boolean) -> Unit,
+        onUnread: (Int, String, String, Boolean, Boolean, String, String) -> Unit,
         onDebug: (String) -> Unit
     ) {
         val req = Request.Builder()
@@ -1269,13 +1468,18 @@ class MainActivity : ComponentActivity() {
                     val body = resp.body?.string().orEmpty()
                     val obj = JSONObject(body)
 
+                    val relationshipStructure = obj.optJSONObject("relationship_structure")
+                    val temporalContext = obj.optJSONObject("temporal_context")
+
                     Handler(Looper.getMainLooper()).post {
                         onUnread(
                             obj.optInt("unread_assistant_count", 0),
-                            obj.optString("relationship_stage", "curiosidade"),
+                            relationshipStructure?.optString("current_mode", "friendship") ?: "friendship",
                             obj.optString("latest_unread_preview", ""),
                             obj.optInt("pending_replies", 0) > 0,
-                            obj.optBoolean("assistant_typing", false)
+                            obj.optBoolean("assistant_typing", false),
+                            temporalContext?.optString("part_of_day", "...") ?: "...",
+                            temporalContext?.optString("timezone", "America/Sao_Paulo") ?: "America/Sao_Paulo"
                         )
                     }
                 }
@@ -1289,7 +1493,7 @@ class MainActivity : ComponentActivity() {
 
     private fun parseAssistantMessagesOut(obj: JSONObject): List<AssistantMessageOut> {
         val result = mutableListOf<AssistantMessageOut>()
-        val arr = obj.optJSONArray("messages") ?: return emptyList()
+        val arr = obj.optJSONArray("assistant_messages") ?: return emptyList()
 
         for (i in 0 until arr.length()) {
             val item = arr.getJSONObject(i)
@@ -1319,7 +1523,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun parseMessagesFromObject(obj: JSONObject): List<ChatMessage> {
-        val arr = obj.getJSONArray("messages")
+        val arr = obj.optJSONArray("messages") ?: return emptyList()
         val result = mutableListOf<ChatMessage>()
 
         for (i in 0 until arr.length()) {
@@ -1397,11 +1601,19 @@ private fun ChatTopBar(
 
 @Composable
 private fun SettingsPanel(
-    relationshipStage: String,
+    relationshipMode: String,
     currentActivity: String,
-    dailyMood: String,
-    dailyGoal: String,
-    selfMode: String,
+    currentPartOfDay: String,
+    currentTimezone: String,
+    inactiveDeliveryMode: String,
+    allowBackgroundAudio: Boolean,
+    allowLockscreenAudio: Boolean,
+    insistentMode: Boolean,
+    relationshipModeDraft: String,
+    inactiveDeliveryModeDraft: String,
+    allowBackgroundAudioDraft: Boolean,
+    allowLockscreenAudioDraft: Boolean,
+    insistentModeDraft: Boolean,
     preferredUserInput: String,
     preferredAssistantOutput: String,
     voiceAffinityScore: Int,
@@ -1425,9 +1637,16 @@ private fun SettingsPanel(
     onInterruptionsEnabledChange: (Boolean) -> Unit,
     onScarcityChange: (Float) -> Unit,
     onInconvenienceChange: (Float) -> Unit,
+    onRelationshipModeDraftChange: (String) -> Unit,
+    onInactiveDeliveryModeDraftChange: (String) -> Unit,
+    onAllowBackgroundAudioDraftChange: (Boolean) -> Unit,
+    onAllowLockscreenAudioDraftChange: (Boolean) -> Unit,
+    onInsistentModeDraftChange: (Boolean) -> Unit,
     onSendContext: () -> Unit,
     onSendStatus: () -> Unit,
-    onSaveAutonomy: () -> Unit
+    onSaveAutonomy: () -> Unit,
+    onSaveRelationshipMode: () -> Unit,
+    onSaveDeliveryPreferences: () -> Unit
 ) {
     val scrollState = rememberScrollState()
 
@@ -1452,11 +1671,53 @@ private fun SettingsPanel(
         Spacer(Modifier.height(12.dp))
 
         SettingsCard("Current internal state") {
-            SettingsInfo("Stage", relationshipStage)
-            SettingsInfo("Mode", selfMode)
-            SettingsInfo("Mood", dailyMood)
-            SettingsInfo("Current activity", currentActivity)
-            SettingsInfo("Current goal", dailyGoal)
+            SettingsInfo("Relationship mode", relationshipMode)
+            SettingsInfo("Part of day", currentPartOfDay)
+            SettingsInfo("Timezone", currentTimezone)
+            SettingsInfo("Legacy activity", currentActivity)
+            SettingsInfo("Inactive delivery", inactiveDeliveryMode)
+            SettingsInfo("Background audio", allowBackgroundAudio.toString())
+            SettingsInfo("Lockscreen audio", allowLockscreenAudio.toString())
+            SettingsInfo("Insistent mode", insistentMode.toString())
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        SettingsCard("Relationship mode") {
+            RelationshipModeSelector(
+                selectedMode = relationshipModeDraft,
+                onModeSelected = onRelationshipModeDraftChange
+            )
+
+            Spacer(Modifier.height(8.dp))
+            Text("Current saved mode: $relationshipMode", style = MaterialTheme.typography.bodySmall)
+
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onSaveRelationshipMode) {
+                Text("Save relationship mode")
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        SettingsCard("Delivery preferences") {
+            DeliveryModeSelector(
+                selectedMode = inactiveDeliveryModeDraft,
+                onModeSelected = onInactiveDeliveryModeDraftChange
+            )
+
+            Spacer(Modifier.height(8.dp))
+            StatusRow("Allow background audio", allowBackgroundAudioDraft, onAllowBackgroundAudioDraftChange)
+            StatusRow("Allow lockscreen audio", allowLockscreenAudioDraft, onAllowLockscreenAudioDraftChange)
+            StatusRow("Insistent mode", insistentModeDraft, onInsistentModeDraftChange)
+
+            Spacer(Modifier.height(8.dp))
+            Text("Current saved delivery: $inactiveDeliveryMode", style = MaterialTheme.typography.bodySmall)
+
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onSaveDeliveryPreferences) {
+                Text("Save delivery preferences")
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -1576,6 +1837,48 @@ private fun SettingsInfo(label: String, value: String) {
         Spacer(Modifier.height(6.dp))
     }
 }
+
+@Composable
+private fun RelationshipModeSelector(
+    selectedMode: String,
+    onModeSelected: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val options = listOf(
+            "friendship" to "Friendship",
+            "friends_with_benefits" to "Friends with benefits",
+            "open_relationship" to "Open relationship",
+            "monogamous_relationship" to "Monogamous relationship"
+        )
+
+        options.forEach { (value, label) ->
+            Button(onClick = { onModeSelected(value) }) {
+                Text(if (selectedMode == value) "✓ $label" else label)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeliveryModeSelector(
+    selectedMode: String,
+    onModeSelected: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val options = listOf("text", "audio", "both")
+
+        options.forEach { mode ->
+            Button(onClick = { onModeSelected(mode) }) {
+                Text(if (selectedMode == mode) "✓ $mode" else mode)
+            }
+        }
+    }
+}
+
+
 
 @Composable
 private fun InputBar(
