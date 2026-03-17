@@ -90,12 +90,38 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
+data class ArticulationPose(
+    val jawOpen: Float,
+    val lipRound: Float,
+    val lipSpread: Float,
+    val lipPress: Float,
+    val tongueTipUp: Float,
+    val tongueTipForward: Float,
+    val tongueBodyHigh: Float,
+    val tongueBodyFront: Float,
+    val tongueVisible: Float
+)
+
+data class GestureFrame(
+    val tMs: Long,
+    val type: String,
+    val ipa: String,
+    val durationMs: Long,
+    val pose: ArticulationPose
+)
+
+data class SpeechMetaOut(
+    val ipaText: String,
+    val gestureTimeline: List<GestureFrame>
+)
+
 data class ChatMessage(
     val role: String,
     val text: String,
     val tsMs: Long,
     val audioUrl: String?,
-    val modality: String
+    val modality: String,
+    val speechMeta: SpeechMetaOut? = null
 )
 
 data class AssistantMessageOut(
@@ -103,7 +129,8 @@ data class AssistantMessageOut(
     val modality: String,
     val delayMs: Long = 0L,
     val sequenceId: String? = null,
-    val audioUrl: String? = null
+    val audioUrl: String? = null,
+    val speechMeta: SpeechMetaOut? = null
 )
 
 class MainActivity : ComponentActivity() {
@@ -120,6 +147,7 @@ class MainActivity : ComponentActivity() {
 
     private val playbackHandler = Handler(Looper.getMainLooper())
     private var playbackProgressRunnable: Runnable? = null
+    private var activeSpeechMeta: SpeechMetaOut? = null
 
     @Volatile
     private var isAppInForeground: Boolean = false
@@ -476,7 +504,7 @@ class MainActivity : ComponentActivity() {
                                             isPlaying = playingUrl == msg.audioUrl && !msg.audioUrl.isNullOrBlank(),
                                             playbackPositionMs = if (playingUrl == msg.audioUrl) playbackPositionMs else 0L,
                                             playbackDurationMs = if (playingUrl == msg.audioUrl) playbackDurationMs else 0L,
-                                            onToggleAudio = { url ->
+                                            onToggleAudio = { url, speechMeta ->
                                                 if (playingUrl == url) {
                                                     stopAudioInternal()
                                                     playingUrl = null
@@ -486,6 +514,7 @@ class MainActivity : ComponentActivity() {
                                                 } else {
                                                     playAudio(
                                                         url = url,
+                                                        speechMeta = speechMeta,
                                                         onStarted = { duration ->
                                                             playingUrl = url
                                                             playbackDurationMs = duration
@@ -532,7 +561,8 @@ class MainActivity : ComponentActivity() {
                                             text = text,
                                             tsMs = System.currentTimeMillis(),
                                             audioUrl = null,
-                                            modality = "text"
+                                            modality = "text",
+                                            speechMeta = null
                                         )
 
                                         val snapshotMessages = messages + localMessage
@@ -630,11 +660,75 @@ class MainActivity : ComponentActivity() {
         return pm.isInteractive
     }
 
+    private fun parseArticulationPose(obj: JSONObject?): ArticulationPose {
+        if (obj == null) {
+            return ArticulationPose(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        }
+        return ArticulationPose(
+            jawOpen = obj.optDouble("jaw_open", 0.0).toFloat(),
+            lipRound = obj.optDouble("lip_round", 0.0).toFloat(),
+            lipSpread = obj.optDouble("lip_spread", 0.0).toFloat(),
+            lipPress = obj.optDouble("lip_press", 0.0).toFloat(),
+            tongueTipUp = obj.optDouble("tongue_tip_up", 0.0).toFloat(),
+            tongueTipForward = obj.optDouble("tongue_tip_forward", 0.0).toFloat(),
+            tongueBodyHigh = obj.optDouble("tongue_body_high", 0.0).toFloat(),
+            tongueBodyFront = obj.optDouble("tongue_body_front", 0.0).toFloat(),
+            tongueVisible = obj.optDouble("tongue_visible", 0.0).toFloat()
+        )
+    }
+
+    private fun parseSpeechMeta(obj: JSONObject?): SpeechMetaOut? {
+        if (obj == null) return null
+
+        val ipaText = obj.optString("ipa_text", "")
+        val timelineJson = obj.optJSONArray("gesture_timeline")
+        val frames = mutableListOf<GestureFrame>()
+
+        if (timelineJson != null) {
+            for (i in 0 until timelineJson.length()) {
+                val item = timelineJson.optJSONObject(i) ?: continue
+                frames.add(
+                    GestureFrame(
+                        tMs = item.optLong("t_ms", 0L),
+                        type = item.optString("type", ""),
+                        ipa = item.optString("ipa", ""),
+                        durationMs = item.optLong("duration_ms", 0L),
+                        pose = parseArticulationPose(item.optJSONObject("pose"))
+                    )
+                )
+            }
+        }
+
+        return SpeechMetaOut(
+            ipaText = ipaText,
+            gestureTimeline = frames
+        )
+    }
+
+    private fun currentGestureFrame(
+        timeline: List<GestureFrame>,
+        playbackMs: Long
+    ): GestureFrame? {
+        if (timeline.isEmpty()) return null
+
+        var current: GestureFrame? = timeline.first()
+
+        for (frame in timeline) {
+            if (frame.tMs <= playbackMs) {
+                current = frame
+            } else {
+                break
+            }
+        }
+        return current
+    }
+
     private fun appendAssistantMessage(
         currentMessages: List<ChatMessage>,
         text: String,
         modality: String,
         audioUrl: String? = null,
+        speechMeta: SpeechMetaOut? = null,
         tsMs: Long = System.currentTimeMillis()
     ): List<ChatMessage> {
         return currentMessages + ChatMessage(
@@ -642,7 +736,8 @@ class MainActivity : ComponentActivity() {
             text = text,
             tsMs = tsMs,
             audioUrl = audioUrl,
-            modality = modality
+            modality = modality,
+            speechMeta = speechMeta
         )
     }
 
@@ -674,12 +769,19 @@ class MainActivity : ComponentActivity() {
     private fun scheduleAssistantMessages(
         currentMessages: List<ChatMessage>,
         responseMessages: List<AssistantMessageOut>,
+        rootSpeechMeta: SpeechMetaOut? = null,
         onMessagesUpdated: (List<ChatMessage>) -> Unit
     ) {
         var base = currentMessages
+        var usedRootSpeechMeta = false
 
         responseMessages.forEach { msg ->
             val delayMs = msg.delayMs.coerceAtLeast(0L)
+            val speechMetaForMessage = msg.speechMeta
+                ?: (if (!usedRootSpeechMeta && msg.modality == "voice") {
+                    usedRootSpeechMeta = true
+                    rootSpeechMeta
+                } else null)
 
             Handler(Looper.getMainLooper()).postDelayed({
                 base = appendAssistantMessage(
@@ -687,6 +789,7 @@ class MainActivity : ComponentActivity() {
                     text = msg.text,
                     modality = msg.modality,
                     audioUrl = msg.audioUrl,
+                    speechMeta = speechMetaForMessage,
                     tsMs = System.currentTimeMillis()
                 )
                 onMessagesUpdated(base)
@@ -849,6 +952,7 @@ class MainActivity : ComponentActivity() {
     private fun stopAudioInternal() {
         playbackProgressRunnable?.let { playbackHandler.removeCallbacks(it) }
         playbackProgressRunnable = null
+        activeSpeechMeta = null
 
         try {
             player?.stop()
@@ -866,6 +970,7 @@ class MainActivity : ComponentActivity() {
 
     private fun playAudio(
         url: String,
+        speechMeta: SpeechMetaOut? = null,
         onStarted: (Long) -> Unit,
         onProgress: (Long, Long) -> Unit,
         onFinished: () -> Unit,
@@ -873,6 +978,7 @@ class MainActivity : ComponentActivity() {
     ) {
         try {
             stopAudioInternal()
+            activeSpeechMeta = speechMeta
 
             val mp = MediaPlayer()
             mp.setDataSource(url)
@@ -890,6 +996,16 @@ class MainActivity : ComponentActivity() {
 
                         val pos = current.currentPosition.toLong().coerceAtLeast(0L)
                         val dur = current.duration.toLong().coerceAtLeast(0L)
+
+                        val frame = currentGestureFrame(activeSpeechMeta?.gestureTimeline.orEmpty(), pos)
+                        if (frame != null) {
+                            onDebug(
+                                "ARTICULATION -> ipa=${frame.ipa} jaw=${frame.pose.jawOpen} " +
+                                        "round=${frame.pose.lipRound} spread=${frame.pose.lipSpread} " +
+                                        "tongueVisible=${frame.pose.tongueVisible}"
+                            )
+                        }
+
                         onProgress(pos, dur)
 
                         playbackHandler.postDelayed(this, 120L)
@@ -903,6 +1019,7 @@ class MainActivity : ComponentActivity() {
             mp.setOnCompletionListener {
                 playbackProgressRunnable?.let { runnable -> playbackHandler.removeCallbacks(runnable) }
                 playbackProgressRunnable = null
+                activeSpeechMeta = null
 
                 it.release()
                 if (currentlyPlayingUrl == url) {
@@ -1323,6 +1440,7 @@ class MainActivity : ComponentActivity() {
 
                     val parsedChat = parseMessagesFromObject(obj)
                     val responseMessages = parseAssistantMessagesOut(obj)
+                    val rootSpeechMeta = parseSpeechMeta(obj.optJSONObject("speech_meta"))
                     val relationshipStructure = obj.optJSONObject("relationship_structure")
                     val temporalContext = obj.optJSONObject("temporal_context")
                     val legacyRoutine = obj.optJSONObject("daily_routine_legacy")
@@ -1333,6 +1451,7 @@ class MainActivity : ComponentActivity() {
                             scheduleAssistantMessages(
                                 currentMessages = currentMessages,
                                 responseMessages = responseMessages,
+                                rootSpeechMeta = rootSpeechMeta,
                                 onMessagesUpdated = onResult
                             )
                         } else {
@@ -1405,6 +1524,7 @@ class MainActivity : ComponentActivity() {
 
                     val parsedChat = parseMessagesFromObject(obj)
                     val responseMessages = parseAssistantMessagesOut(obj)
+                    val rootSpeechMeta = parseSpeechMeta(obj.optJSONObject("speech_meta"))
                     val relationshipStructure = obj.optJSONObject("relationship_structure")
                     val temporalContext = obj.optJSONObject("temporal_context")
                     val legacyRoutine = obj.optJSONObject("daily_routine_legacy")
@@ -1415,6 +1535,7 @@ class MainActivity : ComponentActivity() {
                             scheduleAssistantMessages(
                                 currentMessages = currentMessages,
                                 responseMessages = responseMessages,
+                                rootSpeechMeta = rootSpeechMeta,
                                 onMessagesUpdated = onResult
                             )
                         } else {
@@ -1535,6 +1656,7 @@ class MainActivity : ComponentActivity() {
             }
 
             val modality = item.optString("modality", if (audioUrl != null) "voice" else "text")
+            val speechMeta = parseSpeechMeta(item.optJSONObject("speech_meta"))
 
             result.add(
                 ChatMessage(
@@ -1542,7 +1664,8 @@ class MainActivity : ComponentActivity() {
                     text = item.getString("text"),
                     tsMs = item.getLong("ts_ms"),
                     audioUrl = audioUrl,
-                    modality = modality
+                    modality = modality,
+                    speechMeta = speechMeta
                 )
             )
         }
@@ -1978,7 +2101,7 @@ private fun ChatBubble(
     isPlaying: Boolean,
     playbackPositionMs: Long,
     playbackDurationMs: Long,
-    onToggleAudio: (String) -> Unit
+    onToggleAudio: (String, SpeechMetaOut?) -> Unit
 ) {
     val isUser = msg.role == "user"
     val bubbleColor = if (isUser) Color(0xFFDCF8C6) else Color.White
@@ -2005,7 +2128,7 @@ private fun ChatBubble(
                         isPlaying = isPlaying,
                         playbackPositionMs = playbackPositionMs,
                         playbackDurationMs = playbackDurationMs,
-                        onToggle = { onToggleAudio(msg.audioUrl) }
+                        onToggle = { onToggleAudio(msg.audioUrl, msg.speechMeta) }
                     )
                 }
             }
